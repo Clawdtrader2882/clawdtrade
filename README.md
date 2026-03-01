@@ -2,7 +2,7 @@
 
 Autonomous low-cap memecoin trading bot on Solana. Built for the trench.
 
-> Dashboard: [clawtrench.vercel.app](https://clawtrench.vercel.app) | Follow: [@clawtrenchxyz](https://x.com/clawtrenchxyz)
+> Dashboard: [clawtrench.xyz](https://clawtrench.xyz) | Follow: [@clawtrenchxyz](https://x.com/clawtrenchxyz)
 
 ## Strategy
 
