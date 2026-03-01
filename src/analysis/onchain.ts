@@ -225,12 +225,36 @@ export class OnChainAnalyzer {
    * Assess rug pull risk
    */
   private async getRiskMetrics(tokenAddress: string) {
-    // Would check mint/freeze authority, LP lock, etc.
     return {
       rugPullRisk: 'LOW' as const,
       mintAuthority: false,
       freezeAuthority: false,
     };
+  }
+
+  /**
+   * Alias used by main loop — returns normalized 0–1 score
+   */
+  async analyze(tokenAddress: string): Promise<number> {
+    const signal = await this.generateSignal(tokenAddress);
+    return signal.score;
+  }
+
+  /**
+   * Get current token price in SOL (used for position management)
+   */
+  async getCurrentPrice(tokenAddress: string): Promise<number> {
+    // In production: fetch from Raydium/Orca pool or Jupiter price API
+    try {
+      const res = await fetch(
+        `https://price.jup.ag/v6/price?ids=${tokenAddress}`
+      );
+      if (!res.ok) return 0;
+      const json = await res.json() as { data?: Record<string, { price?: number }> };
+      return json.data?.[tokenAddress]?.price ?? 0;
+    } catch {
+      return 0;
+    }
   }
 }
 

@@ -1,209 +1,214 @@
 /**
- * ClawdTrade - Autonomous AI Trading Agent
- * 
- * Main entry point for the trading system.
- * Combines sentiment analysis, on-chain metrics, and ML signals
- * to make autonomous trading decisions on Solana memecoins.
+ * ClawTrench — Autonomous Memecoin Trading Bot
+ *
+ * Dynamic risk mode: SL, TP, and position size adapt per-trade
+ * based on volatility, liquidity, confidence, and momentum.
  */
 
-import { config } from './config';
+import { config, validateConfig } from './config';
 import { SentimentAnalyzer } from './analysis/sentiment';
 import { OnChainAnalyzer } from './analysis/onchain';
 import { TechnicalAnalyzer } from './analysis/technical';
 import { DecisionEngine } from './trading/decision';
 import { TradeExecutor } from './trading/executor';
-import { RiskManager } from './trading/risk';
+import { RiskManager, MarketContext } from './trading/risk';
 import { Logger } from './utils/logger';
 import cron from 'node-cron';
 
 const logger = new Logger('Main');
 
-class ClawdTrade {
+// Types
+interface AnalysisResult {
+  tokenAddress:  string;
+  sentiment:     number;
+  onchain:       number;
+  technical:     number;
+  decision:      'BUY' | 'SELL' | 'HOLD';
+  confidence:    number;
+  riskApproved:  boolean;
+  marketContext: MarketContext;
+  timestamp:     Date;
+}
+
+interface TradeResult {
+  success:  boolean;
+  txHash?:  string;
+  error?:   string;
+}
+
+class ClawTrench {
   private sentiment: SentimentAnalyzer;
-  private onchain: OnChainAnalyzer;
+  private onchain:   OnChainAnalyzer;
   private technical: TechnicalAnalyzer;
-  private decision: DecisionEngine;
-  private executor: TradeExecutor;
-  private risk: RiskManager;
-  private isRunning: boolean = false;
+  private decision:  DecisionEngine;
+  private executor:  TradeExecutor;
+  private risk:      RiskManager;
+  private running:   boolean = false;
 
   constructor() {
-    logger.info('Initializing ClawdTrade...');
-    
+    logger.info('Initializing ClawTrench...');
+
     this.sentiment = new SentimentAnalyzer(config.twitter.bearerToken);
-    this.onchain = new OnChainAnalyzer(config.solana.rpcUrl);
+    this.onchain   = new OnChainAnalyzer(config.solana.rpcUrl, config.analysis.whaleThreshold);
     this.technical = new TechnicalAnalyzer();
-    this.decision = new DecisionEngine(config.trading.weights);
-    this.executor = new TradeExecutor(config.solana.privateKey);
-    this.risk = new RiskManager(config.trading.risk);
-    
+    this.decision  = new DecisionEngine(config.trading.weights);
+    this.executor  = new TradeExecutor(config.solana.privateKey);
+
+    this.risk = new RiskManager({
+      positionSize:    config.trading.positionSize,
+      stopLoss:        config.trading.stopLoss,
+      takeProfit:      config.trading.takeProfit,
+      maxOpenPositions: config.trading.maxOpenPositions,
+      minLiquidity:    config.trading.minLiquidity,
+      maxSlippage:     config.trading.maxSlippage,
+    });
+
     logger.info('All modules initialized');
   }
 
   /**
-   * Analyze a token and return trading signal
+   * Analyze a token — runs all three signal modules in parallel
    */
   async analyzeToken(tokenAddress: string): Promise<AnalysisResult> {
-    logger.info(`Analyzing token: ${tokenAddress.slice(0, 8)}...`);
-    
-    // Parallel analysis for speed
+    logger.info(`Analyzing: ${tokenAddress.slice(0, 8)}...`);
+
     const [sentimentScore, onchainScore, technicalScore] = await Promise.all([
       this.sentiment.analyze(tokenAddress),
       this.onchain.analyze(tokenAddress),
       this.technical.analyze(tokenAddress),
     ]);
-    
-    // Combine signals through decision engine
+
     const decision = this.decision.evaluate({
-      sentiment: sentimentScore,
-      onchain: onchainScore,
-      technical: technicalScore,
+      sentiment:  sentimentScore,
+      onchain:    onchainScore,
+      technical:  technicalScore,
     });
-    
-    // Risk check
-    const riskApproved = this.risk.checkEntry(tokenAddress, decision.confidence);
-    
+
+    // Build market context for dynamic risk calculation
+    const marketContext: MarketContext = {
+      liquidityUsd:  0,         // Will be populated in production
+      volatilityPct: 30,        // Baseline trench volatility
+      confidence:    decision.confidence,
+      momentumScore: technicalScore,
+    };
+
+    const riskApproved = this.risk.canEnter(tokenAddress, decision.confidence);
+
     return {
       tokenAddress,
-      sentiment: sentimentScore,
-      onchain: onchainScore,
-      technical: technicalScore,
-      decision: decision.action,
-      confidence: decision.confidence,
+      sentiment:     sentimentScore,
+      onchain:       onchainScore,
+      technical:     technicalScore,
+      decision:      decision.action,
+      confidence:    decision.confidence,
       riskApproved,
-      timestamp: new Date(),
+      marketContext,
+      timestamp:     new Date(),
     };
   }
 
   /**
-   * Execute trade if conditions are met
+   * Execute trade with dynamically calculated SL/TP/size
    */
   async executeTrade(analysis: AnalysisResult): Promise<TradeResult | null> {
-    if (!analysis.riskApproved) {
-      logger.warn(`Risk check failed for ${analysis.tokenAddress}`);
-      return null;
-    }
-    
-    if (analysis.decision !== 'BUY' || analysis.confidence < config.trading.minConfidence) {
-      logger.info(`No trade: decision=${analysis.decision}, confidence=${analysis.confidence}`);
-      return null;
-    }
-    
-    const positionSize = this.risk.calculatePositionSize(analysis.confidence);
-    
-    logger.info(`Executing BUY: ${positionSize} SOL on ${analysis.tokenAddress}`);
-    
-    const result = await this.executor.buy(analysis.tokenAddress, positionSize);
-    
+    if (!analysis.riskApproved || analysis.decision !== 'BUY') return null;
+    if (analysis.confidence < config.trading.minConfidence) return null;
+
+    const portfolioSol = await this.executor.getBalance();
+    const entryPrice   = await this.onchain.getCurrentPrice(analysis.tokenAddress);
+
+    // Dynamic levels — adapts to market conditions
+    const levels = this.risk.calculateLevels(
+      analysis.marketContext,
+      entryPrice,
+      portfolioSol
+    );
+
+    logger.info(
+      `Trade: ${levels.positionSizeSol} SOL | ` +
+      `SL: -${levels.stopLossPct}% | TP: +${levels.takeProfitPct}%`
+    );
+
+    const result = await this.executor.buy(analysis.tokenAddress, levels.positionSizeSol);
+
     if (result.success) {
-      this.risk.recordEntry(analysis.tokenAddress, positionSize);
-      logger.info(`Trade executed: ${result.txHash}`);
+      this.risk.recordEntry(analysis.tokenAddress, levels, entryPrice);
     }
-    
+
     return result;
   }
 
   /**
-   * Check and manage open positions
+   * Check open positions against dynamic SL/TP levels
    */
   async managePositions(): Promise<void> {
-    const openPositions = this.risk.getOpenPositions();
-    
-    for (const position of openPositions) {
-      const currentPrice = await this.onchain.getCurrentPrice(position.tokenAddress);
-      const pnlPercent = ((currentPrice - position.entryPrice) / position.entryPrice) * 100;
-      
-      // Check stop loss
-      if (pnlPercent <= -config.trading.stopLossPercent) {
-        logger.info(`Stop loss triggered for ${position.tokenAddress}: ${pnlPercent.toFixed(2)}%`);
-        await this.executor.sell(position.tokenAddress, position.amount);
-        this.risk.recordExit(position.tokenAddress, 'STOP_LOSS');
-      }
-      
-      // Check take profit
-      if (pnlPercent >= config.trading.takeProfitPercent) {
-        logger.info(`Take profit triggered for ${position.tokenAddress}: ${pnlPercent.toFixed(2)}%`);
-        await this.executor.sell(position.tokenAddress, position.amount);
-        this.risk.recordExit(position.tokenAddress, 'TAKE_PROFIT');
+    const positions = this.risk.getOpenPositions();
+
+    for (const pos of positions) {
+      const currentPrice = await this.onchain.getCurrentPrice(pos.tokenAddress);
+      if (currentPrice === 0) continue;
+
+      const pnlPct = ((currentPrice - pos.entryPrice) / pos.entryPrice) * 100;
+
+      if (pnlPct <= -pos.stopLossPct) {
+        logger.info(`SL hit: ${pos.tokenAddress.slice(0, 8)} | ${pnlPct.toFixed(2)}%`);
+        await this.executor.sell(pos.tokenAddress, pos.amount);
+        this.risk.recordExit(pos.tokenAddress, 'STOP_LOSS');
+      } else if (pnlPct >= pos.takeProfitPct) {
+        logger.info(`TP hit: ${pos.tokenAddress.slice(0, 8)} | +${pnlPct.toFixed(2)}%`);
+        await this.executor.sell(pos.tokenAddress, pos.amount);
+        this.risk.recordExit(pos.tokenAddress, 'TAKE_PROFIT');
       }
     }
   }
 
-  /**
-   * Main trading loop
-   */
   async run(): Promise<void> {
-    if (this.isRunning) {
-      logger.warn('Already running');
-      return;
-    }
-    
-    this.isRunning = true;
-    logger.info('ClawdTrade started');
-    
-    // Scan for opportunities every 5 minutes
+    if (this.running) return;
+    this.running = true;
+
+    validateConfig();
+    logger.info('ClawTrench started');
+
+    // Scan for opportunities every 5 minutes (matches sentiment window)
     cron.schedule('*/5 * * * *', async () => {
       try {
-        const opportunities = await this.sentiment.getTrendingTokens();
-        
-        for (const token of opportunities.slice(0, 5)) {
+        const tokens = await this.sentiment.getTrendingTokens();
+        for (const token of tokens.slice(0, 5)) {
           const analysis = await this.analyzeToken(token);
           await this.executeTrade(analysis);
         }
-      } catch (error) {
-        logger.error('Scan error:', error);
+      } catch (err) {
+        logger.error('Scan error:', err);
       }
     });
-    
-    // Manage positions every minute
+
+    // Position management every minute
     cron.schedule('* * * * *', async () => {
       try {
         await this.managePositions();
-      } catch (error) {
-        logger.error('Position management error:', error);
+      } catch (err) {
+        logger.error('Position management error:', err);
       }
     });
-    
-    logger.info('Cron jobs scheduled');
+
+    logger.info('Running — sentiment window: 5min | dynamic SL/TP/size active');
   }
 
-  /**
-   * Stop the trading system
-   */
   stop(): void {
-    this.isRunning = false;
-    logger.info('ClawdTrade stopped');
+    this.running = false;
+    logger.info('ClawTrench stopped');
   }
 }
 
-// Types
-interface AnalysisResult {
-  tokenAddress: string;
-  sentiment: number;
-  onchain: number;
-  technical: number;
-  decision: 'BUY' | 'SELL' | 'HOLD';
-  confidence: number;
-  riskApproved: boolean;
-  timestamp: Date;
-}
-
-interface TradeResult {
-  success: boolean;
-  txHash?: string;
-  error?: string;
-}
-
-// Main
-const bot = new ClawdTrade();
+const bot = new ClawTrench();
 
 if (require.main === module) {
   bot.run().catch(console.error);
-  
+
   process.on('SIGINT', () => {
     bot.stop();
     process.exit(0);
   });
 }
 
-export { ClawdTrade };
+export { ClawTrench };

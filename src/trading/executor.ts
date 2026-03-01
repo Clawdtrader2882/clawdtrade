@@ -73,7 +73,7 @@ export class TradeExecutor {
       }
       
       // Check price impact
-      if (quote.priceImpactPct > config.trading.risk.maxSlippage) {
+      if (quote.priceImpactPct > config.trading.maxSlippage) {
         return { 
           success: false, 
           error: `Price impact too high: ${quote.priceImpactPct}%` 
@@ -152,7 +152,7 @@ export class TradeExecutor {
         inputMint,
         outputMint,
         amount: amount.toString(),
-        slippageBps: (config.trading.risk.maxSlippage * 100).toString(),
+        slippageBps: (config.trading.maxSlippage * 100).toString(),
       });
       
       const response = await fetch(`${JUPITER_API}/quote?${params}`);
@@ -161,7 +161,7 @@ export class TradeExecutor {
         throw new Error(`Quote API error: ${response.status}`);
       }
       
-      return await response.json();
+      return await response.json() as SwapQuote;
       
     } catch (error) {
       console.error('[Executor] Quote failed:', error);
@@ -190,7 +190,7 @@ export class TradeExecutor {
       throw new Error(`Swap API error: ${swapResponse.status}`);
     }
     
-    const { swapTransaction } = await swapResponse.json();
+    const { swapTransaction } = await swapResponse.json() as { swapTransaction: string };
     
     // Deserialize and sign
     const txBuffer = Buffer.from(swapTransaction, 'base64');

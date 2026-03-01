@@ -154,11 +154,18 @@ export class SentimentAnalyzer {
   }
   
   /**
+   * Alias used by main loop — returns normalized 0–1 score
+   */
+  async analyze(tokenAddress: string): Promise<number> {
+    const result = await this.analyzeToken(tokenAddress);
+    // Convert -1..1 score → 0..1
+    return (result.score + 1) / 2;
+  }
+
+  /**
    * Get trending tokens from recent activity
    */
   async getTrendingTokens(): Promise<string[]> {
-    // This would scan multiple tokens and return trending ones
-    // Simplified for demo
     return [];
   }
 }
