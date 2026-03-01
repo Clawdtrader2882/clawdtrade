@@ -6,7 +6,7 @@ Autonomous low-cap memecoin trading bot on Solana. Built for the trench.
 
 ## Strategy
 
-Trades low-cap Solana memecoins using a multi-signal approach weighted heavily on sentiment — because trench coins are narrative-driven.
+Sentiment-heavy multi-signal approach with **fully dynamic risk** — SL, TP, and position size all adapt per-trade based on real-time market conditions.
 
 | Signal | Weight | Why |
 |--------|--------|-----|
@@ -14,21 +14,40 @@ Trades low-cap Solana memecoins using a multi-signal approach weighted heavily o
 | On-chain Analysis | 30% | Wallet activity, holder growth |
 | Technical | 20% | Volume, momentum confirmation |
 
-## Risk Parameters
+**Sentiment window: 5 minutes** — trench moves fast, stale data kills trades.
 
-Tuned for low-liquidity, high-volatility trench conditions:
+## Dynamic Risk System
 
-| Parameter | Value | Notes |
-|-----------|-------|-------|
-| Max position size | **0.1 SOL** | Small — thin liquidity |
-| Stop loss | **-25%** | Wide — trench is volatile |
-| Take profit | **+200%** | Moonshot targets only |
-| Max open positions | **3** | Stay focused |
-| Max trades/day | **20** | Active but controlled |
-| Min pool liquidity | **$5,000** | Low-cap floor |
-| Max slippage | **15%** | Thin pools, expect slippage |
-| Confidence threshold | **60%** | Move fast or miss |
-| Sentiment window | **1 hour** | Trench moves in minutes |
+Nothing is fixed. Every trade gets its own SL, TP, and size:
+
+| Parameter | Range | Driver |
+|-----------|-------|--------|
+| Position size | 0.05 – 0.5 SOL | Confidence × liquidity ÷ volatility |
+| Stop loss | 10% – 40% | Volatility (ATR) — high vol = wider SL |
+| Take profit | 50% – 500% | Confidence × momentum score |
+| Daily trade limit | **None** | Signal quality controls quantity |
+
+### How it works
+
+```
+High volatility  → wider SL (survive the shakeout)
+Low volatility   → tighter SL (clean exit)
+
+High confidence + momentum → ride for 3–5x
+Weak signal               → take profit at 50% and move on
+
+High liquidity + high confidence → larger position
+Thin pool + weak signal          → minimum size (0.05 SOL)
+```
+
+## Fixed Limits
+
+| Parameter | Value |
+|-----------|-------|
+| Max open positions | 3 |
+| Min pool liquidity | $5,000 |
+| Max slippage | 15% |
+| Min confidence to trade | 60% |
 
 ## Setup
 
@@ -40,20 +59,33 @@ npm run build
 npm start
 ```
 
-## Environment Variables
+## Key Environment Variables
 
 ```env
 SOLANA_RPC_URL=
 WALLET_PRIVATE_KEY=
 TWITTER_BEARER_TOKEN=
 TRADING_ENABLED=false
-```
 
-See `.env.example` for full list.
+# Dynamic SL range (%)
+SL_MIN=10
+SL_MAX=40
+
+# Dynamic TP range (%)
+TP_MIN=50
+TP_MAX=500
+
+# Dynamic position size range (SOL)
+POS_MIN=0.05
+POS_MAX=0.5
+
+# Sentiment window
+SENTIMENT_MINUTES=5
+```
 
 ## Disclaimer
 
-⚠️ Not financial advice. Low-cap memecoin trading is extremely high risk. You can lose everything. DYOR.
+⚠️ Not financial advice. Low-cap memecoin trading is extremely high risk. Dynamic risk does not prevent losses. DYOR.
 
 ## License
 
